@@ -50,8 +50,8 @@ on:
 
 env:
   SOURCE_REPO: https://github.com/immortalwrt/immortalwrt
-  SOURCE_REF: v25.12.2
-  SOURCE_COMMIT: 4fc16f2985a358bd43bb522e43f05395fcbd6ed5
+  SOURCE_REF: openwrt-25.12
+  SOURCE_COMMIT: 8ad73ba681cad9344e94cd4ca2093d681fe28471
   FEEDS_CONF: feeds.conf.default
   DEVICE_SETUP: diy-part1.sh
   PROXY: ${{ inputs.proxy || 'none' }}
@@ -95,6 +95,7 @@ jobs:
         working-directory: /workdir
         run: |
           git clone "$SOURCE_REPO" --branch "$SOURCE_REF" --single-branch --filter=blob:none openwrt
+          git -C openwrt checkout --detach "$SOURCE_COMMIT"
           test "$(git -C openwrt rev-parse HEAD)" = "$SOURCE_COMMIT"
           ln -sfn /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
           cp "$GITHUB_WORKSPACE/$FEEDS_CONF" openwrt/feeds.conf.default
@@ -243,6 +244,7 @@ jobs:
         working-directory: /workdir
         run: |
           git clone "$SOURCE_REPO" --branch "$SOURCE_REF" --single-branch --filter=blob:none openwrt
+          git -C openwrt checkout --detach "$SOURCE_COMMIT"
           test "$(git -C openwrt rev-parse HEAD)" = "$SOURCE_COMMIT"
           ln -sfn /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
 
@@ -637,7 +639,7 @@ jobs:
 
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           {
-            printf '**源码版本:** ImmortalWrt %s\n' "$SOURCE_REF"
+            printf '**源码版本:** ImmortalWrt %s（合并 OpenWrt v25.12.7，commit %.10s）\n' "$SOURCE_REF" "$SOURCE_COMMIT"
             printf '**目标设备:** Oray X1 Pro\n'
             printf '**代理版本:** %s\n' "$PROXY"
             printf '**固定标签:** %s\n' "$RELEASE_TAG"
