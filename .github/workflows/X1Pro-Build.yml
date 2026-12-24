@@ -7,11 +7,16 @@ on:
   push:
     branches: [v25.12]
   schedule:
-    - cron: '0 20 */3 * *'
+    - cron: '30 19 * * *'
   repository_dispatch:
     types: [X1Pro Update]
   workflow_dispatch:
     inputs:
+      auto_update:
+        description: 编译前尝试合并 ImmortalWrt 最新代码与 feeds（冲突时中止，不构建）
+        required: false
+        type: boolean
+        default: true
       notes:
         description: 编译备注（发布到 Release 页面）
         required: false
@@ -141,15 +146,193 @@ jobs:
             git push origin "HEAD:$GITHUB_REF_NAME"
           fi
 
-  build:
-    name: Build X1 Pro
+  update-source:
+    name: Check & merge ImmortalWrt updates
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ssh }}
     runs-on: ubuntu-24.04
     permissions:
+      contents: write
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      source_commit: ${{ steps.check.outputs.source_commit }}
+      build_ref: ${{ steps.check.outputs.build_ref }}
+      updated: ${{ steps.check.outputs.updated }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Check, test-merge and pin ImmortalWrt source
+        id: check
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          FEEDS_BRANCH="$SOURCE_REF"
+
+          case "${{ github.event_name }}" in
+            push)
+              AUTO_UPDATE=false
+              SKIP_IF_UNCHANGED=false
+              ;;
+            schedule|repository_dispatch)
+              AUTO_UPDATE=true
+              SKIP_IF_UNCHANGED=true
+              ;;
+            workflow_dispatch)
+              SKIP_IF_UNCHANGED=false
+              if [ "${{ inputs.auto_update }}" = "true" ]; then AUTO_UPDATE=true; else AUTO_UPDATE=false; fi
+              ;;
+            *)
+              AUTO_UPDATE=false
+              SKIP_IF_UNCHANGED=false
+              ;;
+          esac
+
+          ls_remote() {
+            local i out
+            for i in 1 2 3; do
+              if out=$(git -c http.version=HTTP/1.1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 ls-remote "$@"); then
+                printf '%s\n' "$out"
+                return 0
+              fi
+              sleep 5
+            done
+            return 1
+          }
+
+          latest_commit=$(ls_remote "${SOURCE_REPO}.git" "refs/heads/${SOURCE_REF}" | awk '{print $1}')
+          [ -n "$latest_commit" ] || { echo "ERROR: 无法获取 ImmortalWrt $SOURCE_REF 最新提交" >&2; exit 1; }
+
+          echo "当前固定源码: $SOURCE_COMMIT"
+          echo "上游最新源码: $latest_commit"
+
+          new_feeds="$RUNNER_TEMP/new-feeds.conf"
+          changed=0
+          [ "$latest_commit" != "$SOURCE_COMMIT" ] && changed=1
+
+          : > "$new_feeds"
+          for pair in \
+            "packages|https://github.com/immortalwrt/packages.git" \
+            "luci|https://github.com/immortalwrt/luci.git" \
+            "routing|https://github.com/openwrt/routing.git" \
+            "telephony|https://github.com/openwrt/telephony.git" \
+            "video|https://github.com/openwrt/video.git"; do
+            name="${pair%%|*}"
+            repo="${pair#*|}"
+            sha=$(ls_remote "$repo" "refs/heads/${FEEDS_BRANCH}" | awk '{print $1}')
+            [ -n "$sha" ] || { echo "ERROR: 无法获取 feed $name ($FEEDS_BRANCH)" >&2; exit 1; }
+            old_sha=$(awk -v n="$name" '$2 == n { s=$3; sub(/^.*\^/, "", s); print s }' "$FEEDS_CONF")
+            [ "$sha" = "$old_sha" ] || { changed=1; echo "feed $name 更新: ${old_sha:0:10} -> ${sha:0:10}"; }
+            echo "src-git $name $repo^$sha" >> "$new_feeds"
+          done
+
+          if [ "$changed" -eq 0 ]; then
+            echo "ImmortalWrt 源码与 feeds 均无更新。"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "source_commit=$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+            echo "build_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            if [ "$SKIP_IF_UNCHANGED" = "true" ]; then
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              echo "### 无上游更新" >> "$GITHUB_STEP_SUMMARY"
+              echo "ImmortalWrt $SOURCE_REF 与 feeds 均停留在当前固定版本，本次跳过构建。" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "should_build=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          if [ "$AUTO_UPDATE" != "true" ]; then
+            echo "auto_update 未开启：保留当前固定版本 $SOURCE_COMMIT 构建。"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "source_commit=$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+            echo "build_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "=== 开始试合并 ImmortalWrt ${latest_commit}（X1 Pro 补丁 + diy-part1.sh）==="
+          CHECK_DIR="$RUNNER_TEMP/iw-merge-check"
+          if ! (
+            set -euo pipefail
+            mkdir -p "$CHECK_DIR"
+            git -C "$CHECK_DIR" init -q
+            git -C "$CHECK_DIR" remote add origin "$SOURCE_REPO"
+            git -C "$CHECK_DIR" config http.version HTTP/1.1
+            ok=0
+            for i in 1 2 3; do
+              if git -C "$CHECK_DIR" fetch -q --depth 1 origin "$latest_commit"; then ok=1; break; fi
+              sleep 5
+            done
+            [ "$ok" -eq 1 ]
+            git -C "$CHECK_DIR" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$CHECK_DIR" rev-parse HEAD)" = "$latest_commit"
+            git -C "$CHECK_DIR" apply --check "$GITHUB_WORKSPACE/patches/0001-mediatek-filogic-add-oray-x1-pro.patch"
+            OPENWRT_DIR="$CHECK_DIR" bash "$GITHUB_WORKSPACE/$DEVICE_SETUP"
+          ); then
+            echo "ERROR: X1 Pro 补丁或适配脚本无法自动合并到新源码，已中止更新与构建（仓库固定版本保持不变）。" >&2
+            {
+              echo "### ImmortalWrt 自动合并失败，已中止"
+              echo "- 上游目标提交: \`$latest_commit\`"
+              echo "- 当前固定提交保持不变: \`$SOURCE_COMMIT\`"
+              echo "- 未发布新 Release，需要人工检查并适配补丁。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          rm -rf "$CHECK_DIR"
+          echo "[ok] 试合并通过"
+
+          cp "$new_feeds" "$FEEDS_CONF"
+          python3 - "$SOURCE_COMMIT" "$latest_commit" <<'PYEOF'
+          import sys
+          from pathlib import Path
+
+          old_sha, new_sha = sys.argv[1], sys.argv[2]
+          wf = Path(".github/workflows/X1Pro-Build.yml")
+          text = wf.read_text()
+          assert text.count("  SOURCE_COMMIT: " + old_sha) == 1
+          wf.write_text(text.replace("  SOURCE_COMMIT: " + old_sha, "  SOURCE_COMMIT: " + new_sha))
+
+          readme = Path("README.md")
+          rt = readme.read_text()
+          readme.write_text(rt.replace(old_sha, new_sha))
+          PYEOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "$FEEDS_CONF" .github/workflows/X1Pro-Build.yml README.md
+          git commit -m "chore: 自动合并 ImmortalWrt ${SOURCE_REF} 更新（${latest_commit}）并同步 feeds"
+          if ! git push origin "HEAD:${TARGET_BRANCH}"; then
+            git pull --rebase origin "${TARGET_BRANCH}"
+            git push origin "HEAD:${TARGET_BRANCH}"
+          fi
+
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+          echo "source_commit=$latest_commit" >> "$GITHUB_OUTPUT"
+          echo "build_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "### 已自动合并 ImmortalWrt 上游更新并锁定"
+            echo "- 旧提交: \`$SOURCE_COMMIT\`"
+            echo "- 新提交: \`$latest_commit\`"
+            echo "- feeds 已同步并锁定到 ${FEEDS_BRANCH} 最新提交"
+            echo "- 接下来开始构建并发布 Release"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build X1 Pro
+    needs: update-source
+    if: ${{ (github.event_name != 'workflow_dispatch' || !inputs.ssh) && needs.update-source.outputs.should_build == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
       contents: read
+    env:
+      SOURCE_COMMIT: ${{ needs.update-source.outputs.source_commit }}
     outputs:
       build_time: ${{ steps.metadata.outputs.build_time }}
       build_start_ts: ${{ steps.metadata.outputs.build_start_ts }}
+      source_commit: ${{ needs.update-source.outputs.source_commit }}
     steps:
       - name: Check Server Performance
         run: |
@@ -180,6 +363,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          ref: ${{ needs.update-source.outputs.build_ref }}
 
       - name: Set Build Info
         id: metadata
@@ -534,6 +718,7 @@ jobs:
     env:
       BUILD_TIME: ${{ needs.build.outputs.build_time }}
       BUILD_START_TS: ${{ needs.build.outputs.build_start_ts }}
+      SOURCE_COMMIT: ${{ needs.build.outputs.source_commit }}
     steps:
       - name: Download firmware artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8

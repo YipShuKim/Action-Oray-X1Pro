@@ -65,11 +65,15 @@ printenv mtdparts bootcmd ubi_read_production
 
 ## 构建与刷写
 
-在 GitHub Actions 中直接运行 `Build ImmortalWrt for X1Pro`（无需选择配置）。
-工作流会核对源码
-commit、安装官方固定版本 feeds、应用设备移植并构建单一 `.bin` 产物；发布前还会
-检查 sysupgrade TAR 板名、内层 FIT/SquashFS、设备 metadata，以及所选代理软件
-直接与关键传递依赖的软件包清单。
+在 GitHub Actions 中直接运行 `Build ImmortalWrt for X1Pro`（只构建 `config/x1pro.config` 无代理配置）。
+
+自动更新与合并流程：
+
+- 定时任务每天北京时间 03:30（UTC 19:30）检查 ImmortalWrt `openwrt-25.12` 分支与对应 feeds 是否有新提交。
+- 发现上游更新时，先拉取新源码试打 X1 Pro 补丁并运行 `diy-part1.sh` 做自动合并验证。验证失败（补丁冲突等）会立即中止，仓库仍保持上一个可用固定版本，不构建也不覆盖 Release。
+- 验证通过后，自动把新的源码 commit 与 feeds SHA 锁定提交到 `v25.12`（同时更新 README 中的固定 commit），随后立即编译并发布到固定 Release `X1Pro-v25.12`。
+- 定时或 `repository_dispatch` 触发时若源码与 feeds 均无更新，会直接跳过构建，不重复刷 Release。手动推送到 `v25.12` 分支则按当前锁定版本直接构建发布。
+- 手动运行工作流时，`auto_update` 默认开启（先尝试合并最新上游代码再编译）；取消勾选则强制按仓库当前固定的 commit 编译。
 
 原厂恢复模式会校验厂商签名，不能直接接受该社区固件。应使用已经确认兼容的
 U-Boot Web sysupgrade-TAR 升级入口刷入 `.bin`，不要使用会执行 `iminfo` 的 FIT
