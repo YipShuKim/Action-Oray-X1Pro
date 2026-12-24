@@ -12,16 +12,6 @@ on:
     types: [X1Pro Update]
   workflow_dispatch:
     inputs:
-      proxy:
-        description: 选择代理软件
-        required: false
-        type: choice
-        default: 'none'
-        options:
-          - 'none'
-          - 'openclash'
-          - 'homeproxy'
-          - 'vpn'
       notes:
         description: 编译备注（发布到 Release 页面）
         required: false
@@ -46,7 +36,7 @@ on:
         description: 编译成功后固件发送到邮箱
         required: false
         type: boolean
-        default: true
+        default: false
 
 env:
   SOURCE_REPO: https://github.com/immortalwrt/immortalwrt
@@ -54,7 +44,6 @@ env:
   SOURCE_COMMIT: 8ad73ba681cad9344e94cd4ca2093d681fe28471
   FEEDS_CONF: feeds.conf.default
   DEVICE_SETUP: diy-part1.sh
-  PROXY: ${{ inputs.proxy || 'none' }}
   CCACHE_DIR: /workdir/.ccache
   CCACHE_MAXSIZE: 2G
   BUILD_NOTES: ${{ inputs.notes || github.event.client_payload.notes || '' }}
@@ -103,12 +92,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           bash "$GITHUB_WORKSPACE/$DEVICE_SETUP"
-          case "$PROXY" in
-            none)      CONFIG_FILE="config/x1pro.config" ;;
-            openclash) CONFIG_FILE="config/x1pro-openclash.config" ;;
-            homeproxy) CONFIG_FILE="config/x1pro-homeproxy.config" ;;
-            vpn)       CONFIG_FILE="config/x1pro-vpn.config" ;;
-          esac
+          CONFIG_FILE="config/x1pro.config"
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
           make defconfig
 
@@ -120,13 +104,13 @@ jobs:
 
       - name: Export diffconfig
         run: |
-          /workdir/openwrt/scripts/diffconfig.sh > "$RUNNER_TEMP/x1pro-${PROXY}.config"
+          /workdir/openwrt/scripts/diffconfig.sh > "$RUNNER_TEMP/x1pro.config"
 
       - name: Upload diffconfig
         uses: actions/upload-artifact@v7
         with:
           name: X1Pro-Menuconfig-${{ github.run_id }}
-          path: ${{ runner.temp }}/x1pro-${{ env.PROXY }}.config
+          path: ${{ runner.temp }}/x1pro.config
 
   save-menuconfig:
     name: Save menuconfig
@@ -147,18 +131,12 @@ jobs:
 
       - name: Commit diffconfig
         run: |
-          case "$PROXY" in
-            none)      CONFIG_FILE="config/x1pro.config" ;;
-            openclash) CONFIG_FILE="config/x1pro-openclash.config" ;;
-            homeproxy) CONFIG_FILE="config/x1pro-homeproxy.config" ;;
-            vpn)       CONFIG_FILE="config/x1pro-vpn.config" ;;
-          esac
-          cp "menuconfig-output/x1pro-${PROXY}.config" "$CONFIG_FILE"
+          cp "menuconfig-output/x1pro.config" "config/x1pro.config"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add "$CONFIG_FILE"
+          git add config/x1pro.config
           if ! git diff --cached --quiet; then
-            git commit -m "build: update X1 Pro ${PROXY} config"
+            git commit -m "build: update X1 Pro config"
             git pull --rebase origin "$GITHUB_REF_NAME"
             git push origin "HEAD:$GITHUB_REF_NAME"
           fi
@@ -318,66 +296,34 @@ jobs:
         working-directory: /workdir/openwrt
         run: |
           NPROC=$(($(nproc) > 4 ? 4 : $(nproc)))
-          case "$PROXY" in
-            none)      CONFIG_FILE="config/x1pro.config" ;;
-            openclash) CONFIG_FILE="config/x1pro-openclash.config" ;;
-            homeproxy) CONFIG_FILE="config/x1pro-homeproxy.config" ;;
-            vpn)       CONFIG_FILE="config/x1pro-vpn.config" ;;
-          esac
-          echo "Proxy: $PROXY (config: $CONFIG_FILE)"
+          CONFIG_FILE="config/x1pro.config"
+          echo "Config: $CONFIG_FILE"
           cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
 
-          # files/ overlay: 通用配置（NPC/NPS 客户端 GUI、LuCI 主题、uci-defaults 等）
-          # 参考 24.10 逻辑：所有版本（none/homeproxy/vpn）均编入
+          # files/ overlay: 通用配置（LuCI 主题、uci-defaults、USB 网卡切换等）
           if [ -d "$GITHUB_WORKSPACE/files" ]; then
             mkdir -p files
             cp -a "$GITHUB_WORKSPACE/files/." files/
-            echo "[ok] files/ overlay 已加载 ($(find "$GITHUB_WORKSPACE/files" -type f | wc -l) 文件, 含 NPC 客户端)"
-          fi
-          # files-vpn/ overlay: VPN 专属（l2tp/ipsec hotplug 与路由修复等），仅 vpn 版本叠加
-          if [ "$PROXY" = "vpn" ] && [ -d "$GITHUB_WORKSPACE/files-vpn" ]; then
-            cp -a "$GITHUB_WORKSPACE/files-vpn/." files/
-            echo "[ok] files-vpn/ overlay 已合并 ($(find "$GITHUB_WORKSPACE/files-vpn" -type f | wc -l) 文件)"
+            echo "[ok] files/ overlay 已加载 ($(find "$GITHUB_WORKSPACE/files" -type f | wc -l) 文件)"
           fi
 
           # 编译时间标记（固件内 /root/buildinfo.txt，精确到分），对齐 24.10 行为
           mkdir -p files/root
           {
-            echo "编译版本：${PROXY}"
+            echo "编译版本：X1Pro-v25.12"
             echo "编译时间：$(date '+%Y-%m-%d %H:%M %Z')"
           } > files/root/buildinfo.txt
           echo "[ok] 编译时间标记已写入 /root/buildinfo.txt"
 
           make defconfig
 
-          # 验证关键第三方包是否被 defconfig 选中
-          echo "=== Verify third-party packages in .config ==="
-          for pkg in luci-app-pushbot luci-app-cloud-ddns; do
+          # 确保已移除的代理/内网穿透/推送组件未被 defconfig 选中
+          for pkg in npc luci-app-npc luci-app-cloud-ddns luci-app-pushbot easytier luci-app-easytier luci-app-openclash luci-app-homeproxy; do
             if grep -q "CONFIG_PACKAGE_${pkg}=y" .config; then
-              echo "  [OK] ${pkg}=y"
-            else
-              echo "  [ERROR] ${pkg} not found in .config!" >&2
-              grep "${pkg}" .config || true
-              ls -la package/${pkg}/Makefile 2>/dev/null || echo "  [ERROR] package/${pkg}/Makefile not found!"
+              echo "  [ERROR] removed package still selected: ${pkg}" >&2
               exit 1
             fi
           done
-
-          # openclash 版：OpenClash 与它的 Ruby 运行环境必须真的被 defconfig 选中。
-          # kconfig 对不满足 depends 的包是「静默置 n」，编译照样成功但固件里没有 OpenClash，
-          # 所以这里显式校验，失败直接中止。
-          if [ "$PROXY" = "openclash" ]; then
-            echo "=== Verify OpenClash packages ==="
-            for pkg in luci-app-openclash ruby ruby-yaml kmod-nft-tproxy kmod-inet-diag; do
-              if grep -q "CONFIG_PACKAGE_${pkg}=y" .config; then
-                echo "  [OK] ${pkg}=y"
-              else
-                echo "  [ERROR] ${pkg} not selected by defconfig (openclash build)" >&2
-                grep "${pkg}" .config || true
-                exit 1
-              fi
-            done
-          fi
 
           required_device='CONFIG_TARGET_mediatek_filogic_DEVICE_oray_x1pro=y'
           if ! grep -Fqx "$required_device" .config; then
@@ -396,7 +342,7 @@ jobs:
 
           # 下载源码包。注意：OpenWrt 的 download 目标即使有个别包失败也可能返回 0
           # （只打印 "ERROR: package/xxx failed to build"），不主动检查就会继续编译
-          # 80 分钟后才在最后一步失败（#265 的 npc 就是这样白白跑了 84 分钟）。
+          # 80 分钟后才在最后一步失败。
           if ! make download -j"$NPROC" 2>&1 | tee "$BUILD_LOG_DIR/download.log"; then
             echo "ERROR: make download failed" >&2
             exit 1
@@ -521,39 +467,8 @@ jobs:
               )
           PY
 
-          mapfile -t MANIFESTS < <(find "$(dirname "$SYSUPGRADE")" -maxdepth 1 -type f \
-            -name '*oray_x1pro*.manifest' -print)
-          if [ "${#MANIFESTS[@]}" -ne 1 ]; then
-            echo "ERROR: expected exactly one X1 Pro manifest, found ${#MANIFESTS[@]}" >&2
-            exit 1
-          fi
-
-          case "$PROXY" in
-            homeproxy) main_pkg="luci-app-homeproxy" ;;
-            vpn)       main_pkg="kmod-ipt-ipsec" ;;
-            *)         main_pkg="" ;;
-          esac
-          if [ -n "$main_pkg" ]; then
-            if ! grep -Eq "^${main_pkg}[[:space:]]" "${MANIFESTS[0]}"; then
-              echo "ERROR: proxy package missing from firmware manifest: $main_pkg" >&2
-              exit 1
-            fi
-            echo "Verified proxy package in manifest: $main_pkg"
-          fi
-
-          # openclash 版：OpenClash 本体与 Ruby 运行时都要真的进镜像
-          if [ "$PROXY" = "openclash" ]; then
-            for pkg in luci-app-openclash ruby-yaml; do
-              if ! grep -Eq "^${pkg}[[:space:]]" "${MANIFESTS[0]}"; then
-                echo "ERROR: openclash package missing from firmware manifest: $pkg" >&2
-                exit 1
-              fi
-            done
-            echo "Verified openclash packages in manifest: luci-app-openclash, ruby-yaml"
-          fi
-
           mkdir -p "$GITHUB_WORKSPACE/firmware_collection"
-          FW_NAME="X1Pro-2512-${PROXY}-${BUILD_TIME}-sysupgrade.bin"
+          FW_NAME="X1Pro-2512-${BUILD_TIME}-sysupgrade.bin"
           cp "$SYSUPGRADE" "$GITHUB_WORKSPACE/firmware_collection/$FW_NAME"
           echo "Built: $FW_NAME ($(du -h "$SYSUPGRADE" | cut -f1))"
           echo "status=success" >> "$GITHUB_OUTPUT"
@@ -566,7 +481,6 @@ jobs:
           {
             echo "## 编译失败摘要"
             echo
-            echo "- config: ${{ env.PROXY }}"
             echo "- run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo
           } >> "$SUMMARY"
@@ -595,7 +509,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: build-failure-log-${{ env.PROXY }}-${{ env.BUILD_TIME }}
+          name: build-failure-log-${{ env.BUILD_TIME }}
           path: ${{ runner.temp }}/build-logs
           if-no-files-found: ignore
 
@@ -607,7 +521,7 @@ jobs:
         if: steps.compile.outputs.status == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: X1Pro-2512-${{ env.PROXY }}-${{ env.BUILD_TIME }}
+          name: X1Pro-2512-${{ env.BUILD_TIME }}
           path: firmware_collection/*.bin
 
   release:
@@ -624,14 +538,14 @@ jobs:
       - name: Download firmware artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: X1Pro-2512-${{ env.PROXY }}-${{ needs.build.outputs.build_time }}
+          name: X1Pro-2512-${{ needs.build.outputs.build_time }}
           path: firmware_collection
 
       - name: Generate release notes
         id: release
         run: |
-          # 固定 tag：每个 config 一个，每次构建删除旧 Release 后复用同一个 tag
-          RELEASE_TAG="X1Pro-v25.12-${PROXY}"
+          # 固定 tag：每次构建删除旧 Release 后复用同一个 tag
+          RELEASE_TAG="X1Pro-v25.12"
           BUILD_END_TS=$(date +%s)
           BUILD_END_TIME=$(date '+%Y-%m-%d %H:%M:%S %Z')
           BUILD_START_TIME=$(date -d "@$BUILD_START_TS" '+%Y-%m-%d %H:%M:%S %Z')
@@ -641,7 +555,7 @@ jobs:
           {
             printf '**源码版本:** ImmortalWrt %s（合并 OpenWrt v25.12.7，commit %.10s）\n' "$SOURCE_REF" "$SOURCE_COMMIT"
             printf '**目标设备:** Oray X1 Pro\n'
-            printf '**代理版本:** %s\n' "$PROXY"
+            printf '**固件配置:** 标准版（无代理）\n'
             printf '**固定标签:** %s\n' "$RELEASE_TAG"
             printf '**构建开始:** %s\n' "$BUILD_START_TIME"
             printf '**构建结束:** %s\n' "$BUILD_END_TIME"
@@ -710,7 +624,7 @@ jobs:
       - name: Download firmware artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: X1Pro-2512-${{ env.PROXY }}-${{ needs.build.outputs.build_time }}
+          name: X1Pro-2512-${{ needs.build.outputs.build_time }}
           path: firmware_collection
 
       # 邮件传输链路曾出现固件二进制被静默改坏（metadata CRC 不匹配）。
@@ -734,13 +648,12 @@ jobs:
           server_port: 465
           username: ${{ secrets.MAIL_USER }}
           password: ${{ secrets.MAIL_PASS }}
-          subject: 'X1Pro-2512 固件 [${{ env.PROXY }}] ${{ env.BUILD_TIME }}'
+          subject: 'X1Pro-2512 固件 ${{ env.BUILD_TIME }}'
           to: yvzz@qq.com
           from: 'X1Pro Build <${{ secrets.MAIL_USER }}>'
           body: |
             X1Pro-2512 固件编译完成
 
-            代理版本: ${{ env.PROXY }}
             构建时间: ${{ env.BUILD_TIME }}
             固件已打包为 zip 附件（内含 sha256sums.txt 校验文件）。
             解压报错 = 附件传输损坏，请勿刷入；解压正常后用 sha256sums.txt
@@ -816,7 +729,7 @@ jobs:
           while IFS=$'\t' read -r rid tag created; do
             [ -z "$tag" ] && continue
             # 旧式日期 tag：X1Pro-<8位日期>-<6位时间> —— 历史产物，全删
-            # 固定 tag：X1Pro-v25.12-<proxy> —— 永不删除
+            # 固定 tag：X1Pro-v25.12 —— 永不删除
             if [[ "$tag" =~ ^X1Pro-[0-9]{8}-[0-9]{6}$ ]]; then
               echo "Deleting legacy release $tag (id $rid, published $created)"
               if gh release delete "$tag" --yes --cleanup-tag --repo "$REPO"; then

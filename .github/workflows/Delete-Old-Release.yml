@@ -98,7 +98,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "只删除旧式日期 tag（X1Pro-<8位日期>-<6位时间>）的 Release"
-          echo "固定 tag（X1Pro-v25.12-*）的 Release 永不删除"
+          echo "固定 tag（X1Pro-v25.12）的 Release 永不删除"
 
           releases=$(gh release list \
             --exclude-drafts \

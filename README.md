@@ -1,26 +1,15 @@
 # Oray X1 Pro ImmortalWrt 固件
 
-本仓库为 Oray X1 Pro 构建多配置固件（`none` / `openclash` / `homeproxy` / `vpn`）。源码取自 ImmortalWrt
+本仓库为 Oray X1 Pro 构建单一配置固件（无代理版本，配置文件为 `config/x1pro.config`）。源码取自 ImmortalWrt
 [`openwrt-25.12`](https://github.com/immortalwrt/immortalwrt/tree/openwrt-25.12) 分支（已合并官方
 [OpenWrt `v25.12.7`](https://github.com/openwrt/openwrt/releases/tag/v25.12.7)，ImmortalWrt 自身最新 tag 仍为 `v25.12.2`），
 并固定到 commit `8ad73ba681cad9344e94cd4ca2093d681fe28471`，避免构建结果随分支移动。
 
 ## 固件内容
 
-预装内容包括基础路由与 Wi-Fi、LuCI HTTPS 中文界面、USB3 存储与自动挂载、USB 网络共享，以及 `firewall4`、`dnsmasq-full`、nftables TProxy、TUN/ip-full 等代理基础依赖。
+预装内容包括基础路由与 Wi-Fi、LuCI HTTPS 中文界面、USB3 存储与自动挂载、USB 网络共享、IPTV 组播转 HTTP（rtp2httpd），以及 `firewall4`、`dnsmasq-full` 等基础组件。
 
-各配置的差异（见 `config/`）：
-
-| 配置 | 文件 | 附加内容 |
-| --- | --- | --- |
-| `none` | `x1pro.config` | 不含代理软件 |
-| `openclash` | `x1pro-openclash.config` | OpenClash（`luci-app-openclash`）+ Ruby 3.4 运行环境 + `kmod-nft-tproxy` |
-| `homeproxy` | `x1pro-homeproxy.config` | HomeProxy + sing-box |
-| `vpn` | `x1pro-vpn.config` | L2TP/IPsec 客户端与配套 hotplug 脚本 |
-
-OpenClash 的内核（clash/meta）不随固件打包，首次使用需在 LuCI 的「OpenClash → 版本更新」中下载。
-
-以下内容不再预装：PassWall、旧 iptables 代理组件、WireGuard。
+本仓库不集成也不维护以下组件：OpenClash、HomeProxy、PassWall、L2TP/IPsec VPN 配置、全能推送（luci-app-pushbot）、云 DDNS（luci-app-cloud-ddns）、NPS/NPC 内网穿透（npc / nps-openwrt）、EasyTier、WireGuard。
 
 ## X1 Pro 设备移植
 
@@ -76,8 +65,8 @@ printenv mtdparts bootcmd ubi_read_production
 
 ## 构建与刷写
 
-在 GitHub Actions 中运行 `Build ImmortalWrt for X1Pro`，在 `proxy` 选项中选择
-`none` / `openclash` / `homeproxy` / `vpn`。工作流会核对源码
+在 GitHub Actions 中直接运行 `Build ImmortalWrt for X1Pro`（无需选择配置）。
+工作流会核对源码
 commit、安装官方固定版本 feeds、应用设备移植并构建单一 `.bin` 产物；发布前还会
 检查 sysupgrade TAR 板名、内层 FIT/SquashFS、设备 metadata，以及所选代理软件
 直接与关键传递依赖的软件包清单。

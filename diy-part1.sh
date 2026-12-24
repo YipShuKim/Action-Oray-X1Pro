@@ -5,21 +5,6 @@ set -euo pipefail
 WORKSPACE="${GITHUB_WORKSPACE:-$(cd "$(dirname "$0")" && pwd)}"
 OPENWRT="${OPENWRT_DIR:-$WORKSPACE/openwrt}"
 
-# 0. Clone luci-app-cloud-ddns from GitHub（始终从上游拉取，不内嵌源码）
-CLOUDDDNS_DEST="$OPENWRT/package/luci-app-cloud-ddns"
-rm -rf "$CLOUDDDNS_DEST"
-if git clone --depth=1 "https://github.com/yvzz/luci-app-cloud-ddns" "$CLOUDDDNS_DEST"; then
-	echo "[ok] luci-app-cloud-ddns cloned from GitHub"
-else
-	echo "ERROR: failed to clone luci-app-cloud-ddns" >&2
-	exit 1
-fi
-if [ ! -f "$CLOUDDDNS_DEST/Makefile" ]; then
-	echo "ERROR: luci-app-cloud-ddns Makefile missing after clone" >&2
-	exit 1
-fi
-echo "[ok] luci-app-cloud-ddns ready (Makefile present)"
-
 DEVICE_SOURCE="$WORKSPACE/devices/mt7981b-oray-x1-pro.dts"
 DEVICE_TARGET="$OPENWRT/target/linux/mediatek/dts/mt7981b-oray-x1-pro.dts"
 DEVICE_PATCH="$WORKSPACE/patches/0001-mediatek-filogic-add-oray-x1-pro.patch"
@@ -55,63 +40,6 @@ for pkg in luci-theme-aurora luci-app-aurora-config; do
 		echo "WARNING: failed to clone ${pkg} from ${repo}; firmware will build without this theme package" >&2
 	fi
 done
-
-# ---- EasyTier (一仓多包: easytier core + easytier-noweb + luci-app-easytier + i18n) ----
-# 与 24.10 分支同源同方式: 官方仓库 EasyTier/luci-app-easytier 同时提供
-# easytier 核心包与 luci-app-easytier 界面包（luci.mk 自动生成 luci-i18n-easytier-<lang>），
-# 未进 feeds，需 clone 到 package/ 由 buildroot 两层目录扫描自动识别。
-# 依赖 kmod-tun + luci-compat（三份 config 均已启用）；若 clone 失败仅告警不阻塞，
-# 此时 make defconfig 会静默丢弃 CONFIG_PACKAGE_easytier / luci-app-easytier 符号。
-EASYTIER_TARGET="$OPENWRT/package/luci-app-easytier"
-rm -rf "$EASYTIER_TARGET"
-if git clone --depth 1 https://github.com/EasyTier/luci-app-easytier "$EASYTIER_TARGET"; then
-	echo "[ok] cloned luci-app-easytier (含 easytier core) into package/"
-else
-	echo "WARNING: failed to clone luci-app-easytier; firmware will build without EasyTier" >&2
-fi
-
-# ---- 全能推送 (zzsj0928/luci-app-pushbot) ----
-# 仓库顶层为单一包 luci-app-pushbot/（Makefile + htdocs + po + root），
-# v6.01 起纯 ucode 架构（LUCI_PKGARCH:=all），平台无关，需 LuCI ≥ 23.05。
-# clone 到 package/ 由 buildroot 自动扫描。
-# 依赖：iputils-arping + curl + jq（三份 config 均已启用 curl；arping 和 jq 需显式选中）。
-# clone 失败仅告警不阻塞，此时 make defconfig 会静默丢弃 CONFIG_PACKAGE_luci-app-pushbot 符号。
-PUSHBOT_TARGET="$OPENWRT/package/luci-app-pushbot"
-rm -rf "$PUSHBOT_TARGET"
-if git clone --depth 1 https://github.com/zzsj0928/luci-app-pushbot "$PUSHBOT_TARGET"; then
-	echo "[ok] cloned luci-app-pushbot (全能推送) into package/"
-else
-	echo "WARNING: failed to clone luci-app-pushbot; firmware will build without PushBot" >&2
-fi
-
-# ---- NPC (djylb/nps-openwrt，跟随上游 master 最新版) ----
-# 上游 immortalwrt/packages 的 net/nps 是 Go 源码编译、版本停在 0.26.24，且同一个包
-# 同时产出 npc + nps。改用 djylb 的 npc 包（下载官方预编译二进制；
-# aarch64 → arm64 资产 linux_arm64_client.tar.gz）。
-# npc 0.34 起废弃了 -config=<文件> 的启动方式，改用纯命令行参数
-# （-server= -vkey= -type= -dns_server= -log=），旧版 init 与 LuCI 配置项不兼容，
-# 故旧的 files/ npc 界面文件已移除，改由 luci-app-npc 包提供。
-# 必须移除 feeds 的 net/nps：它同时定义 npc，否则 npc 会有两个提供者导致冲突。
-# 注意：服务端 NPS 与客户端 npc 版本需配套（0.35 起协议不向下兼容旧版服务端）。
-NPS_OPENWRT_TARGET="$OPENWRT/package/nps-openwrt"
-rm -rf "$NPS_OPENWRT_TARGET"
-if git clone --depth 1 https://github.com/djylb/nps-openwrt "$NPS_OPENWRT_TARGET"; then
-	echo "[ok] cloned nps-openwrt (npc, 跟随上游 master)"
-	rm -rf "$NPS_OPENWRT_TARGET/nps" "$NPS_OPENWRT_TARGET/luci-app-nps"
-	removed=0
-	for d in "$OPENWRT"/package/feeds/*/npc "$OPENWRT"/package/feeds/*/nps; do
-		if [ -e "$d" ] || [ -L "$d" ]; then
-			rm -rf "$d"
-			echo "[ok] removed feeds conflict: ${d#$OPENWRT/}"
-			removed=1
-		fi
-	done
-	if [ "$removed" = 0 ]; then
-		echo "[info] no feeds npc/nps package found to remove"
-	fi
-else
-	echo "WARNING: failed to clone nps-openwrt; npc stays at feeds 0.26.24 without LuCI UI" >&2
-fi
 
 # ---- rtp2httpd (stackia/rtp2httpd: IPTV 组播 RTP/RTSP 转 HTTP) ----
 # 上游仓库不是标准 feed 布局：两个包在 openwrt-support/ 下（rtp2httpd + luci-app-rtp2httpd），
@@ -164,7 +92,7 @@ else
 	echo "WARNING: rust Makefile not found at $RUST_MK; rust host-compile may fail with 404" >&2
 fi
 
-# ---- Fix: dl/ 缓存被上游改版污染后无法自愈（npc 小版本升级触发过一次）----
+# ---- Fix: dl/ 缓存被上游改版污染后无法自愈（包版本升级触发过一次）----
 # download.pl 遇到「本地已有同名文件、但 hash 与 Makefile 要求不一致」时，正确行为是
 # 删除旧文件后重新下载。immortalwrt 25.12 系列这份脚本把 die 写在了 unlink 之前：
 #     die "Hash of the local file ... does not match - deleting download.\n";
@@ -196,7 +124,7 @@ fi
 # immortalwrt 25.12（以及 24.10）的 package/network/config/netifd/files/sbin/ifdown
 # 在 git 里就是普通文件（内容为目标字符串 "ifup"，且无执行权限）。镜像里
 # /sbin/ifdown 因此是个 4 字节文本文件，任何 `ifdown xxx` 都在 "Permission denied"
-# 后静默失败 —— usbwan-watch 的 ifdown wan/wan6、check-vpn.sh 的 L2TP 修复动作
+# 后静默失败 —— usbwan-watch 的 ifdown wan/wan6 切换动作
 # 全部失效，而且不会有任何报错。
 # ifup 脚本本身按 $0 判别身份（case "$0" in *ifdown) modes=down），所以直接复制
 # 一份同名可执行副本即可，不依赖符号链接（避免再有环节把它展平）。
