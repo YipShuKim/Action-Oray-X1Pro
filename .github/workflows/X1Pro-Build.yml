@@ -37,11 +37,6 @@ on:
         required: false
         type: boolean
         default: true
-      email:
-        description: 编译成功后固件发送到邮箱
-        required: false
-        type: boolean
-        default: false
 
 env:
   SOURCE_REPO: https://github.com/immortalwrt/immortalwrt
@@ -795,62 +790,10 @@ jobs:
           body_path: release.txt
           files: firmware_collection/*.bin
 
-  # ── 邮件发送固件 ──────────────────────────────
-  email:
-    name: Send firmware via email
-    needs: [build, release]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.email == true) }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    env:
-      BUILD_TIME: ${{ needs.build.outputs.build_time }}
-    steps:
-      - name: Download firmware artifact
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: X1Pro-2512-${{ needs.build.outputs.build_time }}
-          path: firmware_collection
-
-      # 邮件传输链路曾出现固件二进制被静默改坏（metadata CRC 不匹配）。
-      # 改为发 zip：解压时 CRC 校验不过会当场报错，损坏从"刷机后才发作"变成"解压即发现"。
-      - name: Package firmware into zip (with sha256)
-        run: |
-          ZIP_NAME="X1Pro-2512-${BUILD_TIME}.zip"
-          echo "Bundle: $ZIP_NAME"
-          cd firmware_collection
-          sha256sum ./*.bin > sha256sums.txt
-          zip -X "../$ZIP_NAME" ./*.bin sha256sums.txt
-          unzip -t "../$ZIP_NAME"
-          cd ..
-          echo "Bundle contents:"
-          unzip -l "$ZIP_NAME"
-
-      - name: Send firmware via email
-        uses: dawidd6/action-send-mail@v22
-        with:
-          server_address: smtp.qq.com
-          server_port: 465
-          username: ${{ secrets.MAIL_USER }}
-          password: ${{ secrets.MAIL_PASS }}
-          subject: 'X1Pro-2512 固件 ${{ env.BUILD_TIME }}'
-          to: yvzz@qq.com
-          from: 'X1Pro Build <${{ secrets.MAIL_USER }}>'
-          body: |
-            X1Pro-2512 固件编译完成
-
-            构建时间: ${{ env.BUILD_TIME }}
-            固件已打包为 zip 附件（内含 sha256sums.txt 校验文件）。
-            解压报错 = 附件传输损坏，请勿刷入；解压正常后用 sha256sums.txt
-            核对（shasum -a 256 -c sha256sums.txt），再通过 sysupgrade 刷入。
-
-            由 GitHub Actions 自动发送
-          attachments: X1Pro-2512-${{ env.BUILD_TIME }}.zip
-
   # ── 清理：run 保留 7 天（失败 run 不再提前删）/ 旧式日期 tag 的 release 全删（固定 tag 保留）/ 孤儿 tag 全删 ──
   cleanup:
     name: Cleanup
-    needs: [build, release, email]
+    needs: [build, release]
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
