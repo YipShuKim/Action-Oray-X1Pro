@@ -41,7 +41,7 @@ on:
 env:
   SOURCE_REPO: https://github.com/immortalwrt/immortalwrt
   SOURCE_REF: openwrt-25.12
-  SOURCE_COMMIT: 8ad73ba681cad9344e94cd4ca2093d681fe28471
+  SOURCE_PIN_FILE: source-commit.txt
   FEEDS_CONF: feeds.conf.default
   DEVICE_SETUP: diy-part1.sh
   CCACHE_DIR: /workdir/.ccache
@@ -83,6 +83,7 @@ jobs:
       - name: Prepare source
         working-directory: /workdir
         run: |
+          SOURCE_COMMIT=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/$SOURCE_PIN_FILE")
           git clone "$SOURCE_REPO" --branch "$SOURCE_REF" --single-branch --filter=blob:none openwrt
           git -C openwrt checkout --detach "$SOURCE_COMMIT"
           test "$(git -C openwrt rev-parse HEAD)" = "$SOURCE_COMMIT"
@@ -165,6 +166,8 @@ jobs:
         run: |
           set -euo pipefail
           FEEDS_BRANCH="$SOURCE_REF"
+          SOURCE_COMMIT=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/$SOURCE_PIN_FILE")
+          [ -n "$SOURCE_COMMIT" ] || { echo "ERROR: $SOURCE_PIN_FILE 内容为空" >&2; exit 1; }
 
           case "${{ github.event_name }}" in
             push)
@@ -279,24 +282,23 @@ jobs:
           echo "[ok] 试合并通过"
 
           cp "$new_feeds" "$FEEDS_CONF"
-          python3 - "$SOURCE_COMMIT" "$latest_commit" <<'PYEOF'
+          python3 - "$SOURCE_COMMIT" "$latest_commit" "$SOURCE_PIN_FILE" <<'PYEOF'
           import sys
           from pathlib import Path
 
-          old_sha, new_sha = sys.argv[1], sys.argv[2]
-          wf = Path(".github/workflows/X1Pro-Build.yml")
-          text = wf.read_text()
-          assert text.count("  SOURCE_COMMIT: " + old_sha) == 1
-          wf.write_text(text.replace("  SOURCE_COMMIT: " + old_sha, "  SOURCE_COMMIT: " + new_sha))
+          old_sha, new_sha, pin_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          pin = Path(pin_path)
+          assert pin.read_text(encoding="utf-8").strip() == old_sha
+          pin.write_text(new_sha + "\n", encoding="utf-8")
 
           readme = Path("README.md")
-          rt = readme.read_text()
-          readme.write_text(rt.replace(old_sha, new_sha))
+          rt = readme.read_text(encoding="utf-8")
+          readme.write_text(rt.replace(old_sha, new_sha), encoding="utf-8")
           PYEOF
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add "$FEEDS_CONF" .github/workflows/X1Pro-Build.yml README.md
+          git add "$FEEDS_CONF" "$SOURCE_PIN_FILE" README.md
           git commit -m "chore: 自动合并 ImmortalWrt ${SOURCE_REF} 更新（${latest_commit}）并同步 feeds"
           if ! git push origin "HEAD:${TARGET_BRANCH}"; then
             git pull --rebase origin "${TARGET_BRANCH}"

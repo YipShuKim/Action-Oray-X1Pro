@@ -3,7 +3,7 @@
 本仓库为 Oray X1 Pro 构建单一配置固件（无代理版本，配置文件为 `config/x1pro.config`）。源码取自 ImmortalWrt
 [`openwrt-25.12`](https://github.com/immortalwrt/immortalwrt/tree/openwrt-25.12) 分支（已合并官方
 [OpenWrt `v25.12.7`](https://github.com/openwrt/openwrt/releases/tag/v25.12.7)，ImmortalWrt 自身最新 tag 仍为 `v25.12.2`），
-并固定到 commit `8ad73ba681cad9344e94cd4ca2093d681fe28471`，避免构建结果随分支移动。
+并固定到 commit `5743a9883e8ee24c1a9851c1bf32d02bbbe619a3`（记录在 `source-commit.txt`），避免构建结果随分支移动。
 
 ## 固件内容
 
@@ -71,7 +71,7 @@ printenv mtdparts bootcmd ubi_read_production
 
 - 定时任务每天北京时间 03:30（UTC 19:30）检查 ImmortalWrt `openwrt-25.12` 分支与对应 feeds 是否有新提交。
 - 发现上游更新时，先拉取新源码试打 X1 Pro 补丁并运行 `diy-part1.sh` 做自动合并验证。验证失败（补丁冲突等）会立即中止，仓库仍保持上一个可用固定版本，不构建也不覆盖 Release。
-- 验证通过后，自动把新的源码 commit 与 feeds SHA 锁定提交到 `v25.12`（同时更新 README 中的固定 commit），随后立即编译并发布到固定 Release `X1Pro-v25.12`。
+- 验证通过后，自动把新的源码 commit 与 feeds SHA 锁定提交到 `v25.12`（源码 commit 写入 `source-commit.txt` 并同步 README，不改动工作流 YAML，使默认 `GITHUB_TOKEN` 无需 `workflows` 权限即可推送），随后立即编译并发布到固定 Release `X1Pro-v25.12`。
 - 定时或 `repository_dispatch` 触发时若源码与 feeds 均无更新，会直接跳过构建，不重复刷 Release。手动推送到 `v25.12` 分支则按当前锁定版本直接构建发布。
 - 手动运行工作流时，`auto_update` 默认开启（先尝试合并最新上游代码再编译）；取消勾选则强制按仓库当前固定的 commit 编译。
 
